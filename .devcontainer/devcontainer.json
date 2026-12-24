@@ -26,7 +26,7 @@
 		"ghcr.io/devcontainers/features/aws-cli:1": {}
 	},
 	// Use 'postCreateCommand' to run commands after the container is created.
-	// "postCreateCommand": "sh ./.devcontainer/postCreateCommand.sh"
+	"postCreateCommand": "npm install && npm run setup:nzcaseparse",
 	// Configure tool-specific properties.
 	// "customizations": {},
 	// Uncomment to connect as root instead. More info: https://aka.ms/dev-containers-non-root.

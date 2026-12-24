@@ -26,9 +26,22 @@ import {
 import path from "path";
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { getS3Client, MultiThreadProcessMessageCMD } from "./utils.js";
+import { Nzcaseparse } from "./nzcaseparse.js";
+import {
+    CaseStructure,
+    getCaseText,
+    getCitations,
+    getCourt,
+    getFilingNumber,
+    getFootnotes,
+    getJudges,
+    getLocation,
+    getRepresentation,
+    getStructure,
+    NzcaseparseResult
+} from "./nzcaseparseFields.js";
 import { S3 } from "@aws-sdk/client-s3";
 
-let conversionEngine: string;
 const parsersVersion = getVersion();
 
 let S3Client: S3;
@@ -49,17 +62,24 @@ const {
     OCRBucket,
     reprocessOCR,
     savePermanentJSONPath,
-    permamentOCR } = workerData;
+    permamentOCR,
+    caseParser } = workerData;
+
+const nzcaseparse = new Nzcaseparse();
 
 parentPort.on("message", (async (records: CaseRecord[]) => {
-    let results: string[] = [];
+    const results: string[] = [];
     try {
-        results = await Promise.all(records.map(async (caseRecord): Promise<string> => {
+        // Settled one by one, so that a file nothing can read does not drop the others in its batch
+        const outcomes = await Promise.allSettled(records.map(async (caseRecord): Promise<string> => {
 
             let caseText;
             let footnoteContexts;
             let footnotes;
             let isValid;
+            let conversionEngine: string;
+            let parsed: NzcaseparseResult | undefined;
+            let structure: CaseStructure | undefined;
 
             const fileKey = caseRecord.fileKey;
             const filePath = path.join(localCasePath, caseRecord.fileKey);
@@ -92,10 +112,28 @@ parentPort.on("message", (async (records: CaseRecord[]) => {
                 }
 
             } else {
-                conversionEngine = 'pdfjs'
-                const pages = await convertPDFURLWithPDFJS("file://" + filePath);
+                const response = caseParser === 'nzcaseparse' ? await nzcaseparse.parse(filePath) : undefined;
 
-                ({ caseText, footnoteContexts, footnotes, isValid } = parseFromPDFJSConversion(pages));
+                if (response && "result" in response) {
+                    conversionEngine = 'nzcaseparse';
+                    parsed = response.result;
+                    structure = getStructure(parsed, response.markdown);
+                    const text = getCaseText(response.markdown);
+                    caseText = text.caseText;
+                    ({ footnoteContexts, footnotes, isValid } = getFootnotes(parsed, text.definitions));
+                } else {
+                    if (response) {
+                        parentPort!.postMessage({
+                            cmdType: "log",
+                            data: `nzcaseparse did not parse ${fileKey}, using pdfjs: ${JSON.stringify(response)}`
+                        });
+                    }
+
+                    conversionEngine = 'pdfjs'
+                    const pages = await convertPDFURLWithPDFJS("file://" + filePath);
+
+                    ({ caseText, footnoteContexts, footnotes, isValid } = parseFromPDFJSConversion(pages));
+                }
             }
 
             if (!caseText) {
@@ -109,22 +147,22 @@ parentPort.on("message", (async (records: CaseRecord[]) => {
 
             try {
                 const fileProvider = caseRecord.fileProvider;
-                const caseLocation = parseLocation(caseText);
+                const caseLocation = parsed ? getLocation(parsed) : parseLocation(caseText);
                 const caseCitations = parseNeutralCitation({
-                    caseCitations: caseRecord.caseCitations,
+                    caseCitations: parsed ? getCitations(parsed, caseRecord.caseCitations) : caseRecord.caseCitations,
                     fileKey: caseRecord.fileKey,
                     caseDate: caseRecord.caseDate,
                     caseText: caseText,
                 });
-                const court = parseCourt({
+                const court = (parsed && getCourt(parsed)) || parseCourt({
                     caseText: caseText,
                     caseCitations,
                     courts,
                 });
                 const lawReport = parseLawReport(lawReports, caseCitations);
                 const category = parseCategory(fileProvider, court, lawReport);
-                const filingNumber = parseCourtFilingNumber(caseText);
-                const representation = parseRepresentation(caseText);
+                const filingNumber = (parsed && getFilingNumber(parsed)) || parseCourtFilingNumber(caseText);
+                const representation = parsed ? getRepresentation(parsed) : parseRepresentation(caseText);
                 const legislation = parseLegislation({
                     allLegislation,
                     caseText,
@@ -133,7 +171,7 @@ parentPort.on("message", (async (records: CaseRecord[]) => {
                     fileKey,
                     isValid,
                 });
-                const judges = parseJudges({ judgeTitles, fileKey, caseText });
+                const judges = parsed ? getJudges(parsed) : parseJudges({ judgeTitles, fileKey, caseText });
                 const saveFilePath = path.join(savePermanentJSONPath, caseRecord.fileKey + ".json");
 
                 writeFileSync(saveFilePath, JSON.stringify(new ProcessedCaseRecord(
@@ -156,7 +194,8 @@ parentPort.on("message", (async (records: CaseRecord[]) => {
                     judges,
                     conversionEngine,
                     '',
-                    parsersVersion
+                    parsersVersion,
+                    structure
 
                 ), null, 4))
 
@@ -167,6 +206,17 @@ parentPort.on("message", (async (records: CaseRecord[]) => {
             }
 
         }))
+
+        for (const outcome of outcomes) {
+            if (outcome.status === "fulfilled") {
+                results.push(outcome.value);
+            } else {
+                parentPort!.postMessage({
+                    cmdType: "error",
+                    data: outcome.reason
+                });
+            }
+        }
 
     } catch (ex) {
         parentPort!.postMessage({

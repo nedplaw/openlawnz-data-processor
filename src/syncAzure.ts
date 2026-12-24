@@ -24,7 +24,8 @@ parentPort.on("message", (async (records: string[]) => {
 
         await Promise.all(records.map(async recordLink => {
 
-            const record: ProcessedCaseRecord = getCaseFromPermanentJSON(recordLink);
+            // The search index does not use the structure
+            const { structure, ...record }: ProcessedCaseRecord = getCaseFromPermanentJSON(recordLink);
 
             const blockBlobClient = containerClient.getBlockBlobClient(record.fileKey + ".json");
             const uploadData = JSON.stringify(record);

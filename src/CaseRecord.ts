@@ -5,6 +5,7 @@ import { Judge } from "@openlawnz/openlawnz-parsers/dist/types/Judge.js"
 import { LawReport } from "@openlawnz/openlawnz-parsers/dist/types/LawReport.js"
 import { Legislation } from "@openlawnz/openlawnz-parsers/dist/types/Legislation.js"
 import { Representation } from "@openlawnz/openlawnz-parsers/dist/types/Representation.js"
+import { CaseStructure } from "./nzcaseparseFields.js"
 
 export default class CaseRecord {
     public constructor(
@@ -40,7 +41,8 @@ export class ProcessedCaseRecord {
         public judges: Judge[],
         public conversionEngine: string,
         public pdfChecksum: string,
-        public parsersVersion: string) {
+        public parsersVersion: string,
+        public structure?: CaseStructure) {
            
         }
 }

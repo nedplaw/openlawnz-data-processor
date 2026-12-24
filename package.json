@@ -12,6 +12,8 @@
         "build": "tsc --build",
         "build:watch": "tsc --build --watch",
         "clean": "tsc --build --clean",
+        "setup:nzcaseparse": "uv venv --clear --python 3.12 .venv && uv pip install --python .venv -r python/requirements.txt",
+        "test": "npm run build && cd dist && node --test",
         "import:static": "cd dist && node --env-file ../.env  main.js --importStatic",
         "import:legislation": "cd dist && node --env-file ../.env main.js --importLegislation",
         "import:jdo": "cd dist && node --env-file ../.env main.js --importCases --newRun",

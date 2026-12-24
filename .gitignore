@@ -135,3 +135,5 @@ scratchpad.txt
 SCRATCHPAD.txt
 .permanent-json
 init.sh
+.venv
+__pycache__

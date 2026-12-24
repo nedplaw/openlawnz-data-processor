@@ -18,6 +18,8 @@ import cliProgress from 'cli-progress';
 import got from 'got';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { formatISO } from 'date-fns/formatISO';
+import { Nzcaseparse } from './nzcaseparse.js';
+import { ensureStructureTables, insertStructure } from './structureTables.js';
 
 const argv = await yargs(hideBin(process.argv)).argv
 const { Pool } = pkg;
@@ -209,6 +211,15 @@ if (argv.importCases) {
 	const OCRBucket = process.env.OCR_BUCKET;
 	const permamentOCR = process.env.PERMANENT_OCR;
 	const reprocessOCR = !!argv.reprocessOCR;
+	const caseParser = process.env.CASE_PARSER || "nzcaseparse";
+
+	if (caseParser !== "nzcaseparse" && caseParser !== "pdfjs") {
+		throw Error(`CASE_PARSER must be nzcaseparse or pdfjs, not ${caseParser}`);
+	}
+
+	if (argv.newRun && caseParser === "nzcaseparse") {
+		logger.log("nzcaseparse: " + await new Nzcaseparse().check());
+	}
 
 	const progressBar = new cliProgress.SingleBar({
 		forceRedraw: true,
@@ -217,6 +228,8 @@ if (argv.importCases) {
 	}, cliProgress.Presets.shades_classic);
 
 	async function putInDB(processedCases: string[]) {
+
+		await ensureStructureTables(pool);
 
 		logger.log("Truncating previous dataset")
 		//====================================================================
@@ -232,7 +245,11 @@ if (argv.importCases) {
 				main.category_to_cases,
 				main.judge_to_cases,
 				main.legislation_to_cases,
-				main.party_and_representative_to_cases
+				main.party_and_representative_to_cases,
+				main.case_structures,
+				main.case_paragraphs,
+				main.case_headings,
+				main.case_footnotes
 			RESTART IDENTITY CASCADE
 		`);
 		const chunkedProcessedCases: string[][] = chunkArrayInGroups<string>(processedCases, 10);
@@ -250,7 +267,10 @@ if (argv.importCases) {
 
 			return (caseRecordLink: string) => {
 				if(!cases[caseRecordLink]) {
-					cases[caseRecordLink] = getCaseFromPermanentJSON(caseRecordLink);
+					// Every case stays in memory for the citation passes, which do not need the structure
+					const { structure, ...caseRecord } = getCaseFromPermanentJSON(caseRecordLink);
+					cases[caseRecordLink] = caseRecord;
+					return { ...caseRecord, structure };
 				}
 				return cases[caseRecordLink];
 			}
@@ -389,6 +409,20 @@ if (argv.importCases) {
 				}
 
 				//---------------------------------------------------------------------
+				// Structure
+				//---------------------------------------------------------------------
+
+				if (caseRecord.structure) {
+					try {
+						await insertStructure(pool, caseRecord.fileKey, caseRecord.structure);
+					}
+					catch (ex) {
+						logger.error("Error writing structure to db: " + ex, false);
+						logger.error(caseRecord.fileKey, false);
+					}
+				}
+
+				//---------------------------------------------------------------------
 				// Representation
 				//---------------------------------------------------------------------
 
@@ -397,7 +431,7 @@ if (argv.importCases) {
 					// Delete relationships
 					// await pool.query(`DELETE FROM main.party_and_representative_to_cases WHERE case_id = $1`, [caseRecord.fileKey]);
 
-					const representationRecord = await pool.query(`
+					await pool.query(`
 					INSERT INTO main.party_and_representative_to_cases (case_id, names, party_type, appearance, parsers_version)
 					VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, [
 						caseRecord.fileKey,
@@ -407,7 +441,7 @@ if (argv.importCases) {
 						caseRecord.parsersVersion
 					]);
 
-					if ((representationRecord as any).response) { // TODO: Check this
+					if (caseRecord.representation.response.names.length > 0 || caseRecord.representation.response.appearance.length > 0) {
 
 						await pool.query(`
 					INSERT INTO main.party_and_representative_to_cases (case_id, names, party_type, appearance, parsers_version)
@@ -911,7 +945,8 @@ if (argv.importCases) {
 						OCRBucket,
 						reprocessOCR,
 						savePermanentJSONPath,
-						permamentOCR
+						permamentOCR,
+						caseParser
 					}, (totalChunks: number) => {
 						progressBar.start(totalChunks, 0);
 					}, (totalProcessed: number) => {
